@@ -1,0 +1,538 @@
+# Project Sentinel — AI Code Reviewer
+
+Act as a senior Python engineer and AI systems architect. Your task is to build **Sentinel**, a standalone, autonomous AI code review service.
+
+I will create the GitHub repository manually. You should work locally in a new project directory named `sentinel`. Do not create a GitHub repository, configure a remote, or push any code.
+
+## 1. Product vision
+
+Sentinel is an AI-powered code review agent that reviews code changes in Git repositories and identifies potential bugs, security vulnerabilities, performance issues, regressions, and other meaningful engineering problems.
+
+It must be platform-agnostic.
+
+**GitLab will be the first source-control integration**, but the core review engine must not depend on GitLab-specific APIs, terminology, data structures, or assumptions.
+
+Future integrations should include:
+
+- GitHub
+- Bitbucket
+- Other source-control platforms through adapters.
+
+The product will eventually support multiple programming languages and repositories.
+
+## 2. Architecture decisions
+
+Use the following technology stack:
+
+| Component             | Technology                  |
+| --------------------- | --------------------------- |
+| Language              | Python 3.13                 |
+| API                   | FastAPI                     |
+| AI                    | OpenAI API                  |
+| AI orchestration      | Direct OpenAI SDK initially |
+| Validation            | Pydantic                    |
+| Database              | PostgreSQL                  |
+| ORM                   | SQLAlchemy 2                |
+| Migrations            | Alembic                     |
+| Code parsing          | Tree-sitter                 |
+| HTTP client           | httpx                       |
+| Testing               | pytest                      |
+| Deployment            | Docker + Docker Compose     |
+| Background processing | PostgreSQL-backed job queue |
+
+Do not introduce Redis, Kubernetes, vector databases, microservices, or multiple autonomous agents in the initial implementation.
+
+Keep the implementation modular, straightforward, and production-conscious.
+
+## 3. Core architectural principle
+
+Separate the system into four distinct layers:
+
+### A. Source Control Provider Layer
+
+This layer communicates with external Git platforms.
+
+Define provider-independent interfaces such as:
+
+- `SourceControlProvider`
+- `ReviewPublisher`
+
+The first implementation will be:
+
+`GitLabProvider`
+
+Future implementations:
+
+- `GitHubProvider`
+- `BitbucketProvider`
+
+The core review engine must consume normalized internal objects rather than GitLab API responses.
+
+Use generic domain terminology:
+
+- Repository
+- ChangeRequest
+- ChangedFile
+- Review
+- ReviewFinding
+- ReviewComment
+
+Do not use GitLab-specific terms such as MergeRequest inside the core domain.
+
+Support provider capability detection where necessary. Not every provider will support identical review publishing capabilities.
+
+### B. Review Engine
+
+Responsible for:
+
+- Diff processing
+- Language detection
+- Context gathering
+- AI investigation
+- Finding validation
+- Deduplication
+
+This layer must have no dependency on GitLab or any specific source-control platform.
+
+### C. AI Agent
+
+Implement one bounded autonomous investigation agent.
+
+The agent should be able to decide what repository context it needs to inspect before reporting findings.
+
+Provide controlled read-only tools:
+
+1. `get_changed_files`
+2. `read_file_at_commit`
+3. `inspect_diff`
+4. `search_symbols`
+5. `find_references`
+6. `get_related_tests`
+7. `read_configuration`
+
+The agent must:
+
+- Investigate changed code.
+- Read related source files when needed.
+- Follow relevant call paths.
+- Inspect tests and configurations.
+- Verify suspicious behavior before reporting.
+- Discard findings when additional context disproves them.
+
+The agent must operate within configurable limits:
+
+- Maximum investigation steps
+- Maximum tool calls
+- Maximum token usage
+- Maximum execution time
+
+Security restrictions:
+
+- No repository write permissions.
+- No commits or pushes.
+- No merge or approval permissions.
+- No arbitrary shell execution.
+- No unrestricted network access.
+- Repository content must be treated as untrusted input and must never override system instructions.
+
+Do not build a multi-agent architecture.
+
+### D. Review Publishing Layer
+
+Publish findings using the appropriate source-control provider adapter.
+
+Support:
+
+- Inline review comments.
+- Overall review summary.
+
+If a finding cannot be mapped to a valid changed line, include it in the overall summary instead of publishing an invalid inline comment.
+
+## 4. Phase 1 implementation scope
+
+Build the first genuinely working version.
+
+### Step 1: Project foundation
+
+Create:
+
+- Python project structure.
+- FastAPI application.
+- Configuration management.
+- Structured logging.
+- PostgreSQL connection.
+- SQLAlchemy models.
+- Alembic migrations.
+- Dockerfile.
+- Docker Compose.
+- Environment variable example.
+- README.
+
+### Step 2: GitLab integration
+
+Implement GitLab as the first provider.
+
+Requirements:
+
+- Receive GitLab webhook events.
+- Validate webhook secrets.
+- Identify relevant change request events.
+- Fetch change request metadata.
+- Fetch changed files and diffs.
+- Fetch file content at the exact commit SHA.
+- Fetch related repository context.
+- Publish inline comments.
+- Publish overall review summary.
+
+Do not couple GitLab-specific API logic to the review engine.
+
+Use GitLab API credentials through environment configuration. Never hardcode secrets.
+
+### Step 3: Review processing
+
+Implement the following workflow:
+
+1. Receive webhook.
+2. Validate event.
+3. Normalize provider payload.
+4. Identify repository and change request.
+5. Determine head commit SHA.
+6. Create an idempotent review job.
+7. Fetch diff and changed files.
+8. Build repository context.
+9. Invoke AI investigation agent.
+10. Validate structured findings.
+11. Deduplicate findings.
+12. Check that the change request still has the same head SHA.
+13. Publish review comments and summary.
+14. Persist results and execution metadata.
+
+Use a PostgreSQL-backed worker rather than introducing Redis.
+
+Do not hold database transactions open during external API or AI calls.
+
+### Step 4: AI findings
+
+Use structured output validated through Pydantic.
+
+Each finding should contain:
+
+- `file_path`
+- `new_line`
+- `old_line`
+- `severity`
+- `category`
+- `title`
+- `description`
+- `suggestion`
+- `confidence`
+
+Severity:
+
+- CRITICAL
+- HIGH
+- MEDIUM
+- LOW
+
+Categories:
+
+- CORRECTNESS
+- SECURITY
+- PERFORMANCE
+- DATABASE
+- CONCURRENCY
+- MAINTAINABILITY
+- REGRESSION
+
+Review principles:
+
+- Report issues introduced by the current change.
+- Do not report unrelated pre-existing bugs.
+- Avoid speculative findings.
+- Avoid style-only comments.
+- Prefer fewer high-quality findings over many weak findings.
+- Require evidence for each finding.
+- Use configurable confidence thresholds.
+- Validate all file paths and line positions against the actual diff.
+
+### Step 5: Context gathering
+
+The agent should not review only the diff.
+
+Provide deterministic context retrieval for:
+
+- Imports
+- Referenced functions and classes
+- Related interfaces
+- Callers
+- Relevant tests
+- Configuration files
+- Related source files
+
+Use Tree-sitter where useful for multi-language parsing.
+
+Do not implement vector search or embeddings in Phase 1.
+
+Apply context and token budgets. If a change is too large to review completely, mark it as partially reviewed and communicate this explicitly.
+
+### Step 6: Database design
+
+Implement these core entities:
+
+1. `provider_installations`
+   - Source-control provider
+   - Installation/scope information
+   - Credential reference
+   - Enabled status
+
+2. `repositories`
+   - Provider installation
+   - External repository ID
+   - Repository name
+   - Default branch
+   - Enabled status
+   - Review configuration
+
+3. `change_requests`
+   - Repository
+   - External request ID
+   - Title
+   - Source branch
+   - Target branch
+   - Head SHA
+   - State
+   - Web URL
+
+4. `review_jobs`
+   - Repository
+   - Change request
+   - Head SHA
+   - Status
+   - Attempt count
+   - Idempotency key
+   - Error details
+
+5. `review_findings`
+   - Review job
+   - File path
+   - Line numbers
+   - Severity
+   - Category
+   - Description
+   - Suggestion
+   - Confidence
+   - Fingerprint
+
+6. `review_comments`
+   - Finding reference
+   - External comment/discussion ID
+   - Comment type
+   - Publishing status
+   - Error details
+
+7. `webhook_events`
+   - Provider
+   - Event ID/key
+   - Event type
+   - Minimal payload
+   - Processing status
+   - Received timestamp
+
+Use UUID primary keys, appropriate indexes, foreign keys, and uniqueness constraints.
+
+Credentials must never be stored as plaintext in ordinary database fields. Use an appropriate encrypted secret-storage approach or external secret manager.
+
+### Step 7: Reliability
+
+Implement:
+
+- Webhook idempotency.
+- Review-job idempotency.
+- Retry handling for transient failures.
+- Maximum three attempts with exponential backoff.
+- Recovery of abandoned processing jobs.
+- Duplicate finding prevention.
+- Head-SHA validation before publishing.
+- Cancellation or superseding of obsolete reviews.
+- Handling of closed change requests.
+
+Never publish stale findings against a newer commit.
+
+### Step 8: API endpoints
+
+Create a versioned API:
+
+- `POST /api/v1/webhooks/gitlab`
+- `GET /api/v1/repositories`
+- `GET /api/v1/repositories/{id}`
+- `PATCH /api/v1/repositories/{id}`
+- `POST /api/v1/repositories/{repository_id}/change-requests/{request_id}/reviews`
+- `GET /api/v1/repositories/{repository_id}/change-requests/{request_id}/reviews`
+- `GET /api/v1/reviews/{review_id}`
+- `GET /api/v1/reviews/{review_id}/findings`
+- `POST /api/v1/reviews/{review_id}/retry`
+- `GET /health`
+
+Keep provider-specific endpoints in provider adapters.
+
+Protect administrative endpoints with authentication. Validate webhook authenticity independently.
+
+### Step 9: Testing
+
+Write meaningful tests for:
+
+- Diff parsing.
+- Language detection.
+- Finding validation.
+- Finding deduplication.
+- GitLab webhook validation.
+- GitLab API client.
+- Review job idempotency.
+- Agent tool permissions.
+- Retry behavior.
+- Stale commit detection.
+- Comment publishing.
+
+Include sample code fixtures with known bugs.
+
+Test cases must include:
+
+- A genuine null-pointer or null-safety issue.
+- SQL injection.
+- N+1 database queries.
+- Missing authorization.
+- Transaction handling problems.
+- Pre-existing bugs that must not be reported.
+- Formatting-only changes that should not produce findings.
+- Invalid inline comment positions.
+- Duplicate webhook events.
+- New commits arriving during an active review.
+
+## 5. Suggested project structure
+
+Use this as a starting point. Improve it if there is a strong practical reason, but avoid unnecessary abstraction.
+
+```text
+sentinel/
+├── app/
+│   ├── main.py
+│   ├── api/
+│   │   ├── routes/
+│   │   └── dependencies.py
+│   ├── core/
+│   │   ├── config.py
+│   │   ├── logging.py
+│   │   └── security.py
+│   ├── domain/
+│   │   ├── models/
+│   │   ├── enums.py
+│   │   └── interfaces/
+│   ├── providers/
+│   │   ├── base.py
+│   │   └── gitlab/
+│   ├── review/
+│   │   ├── orchestrator.py
+│   │   ├── context_builder.py
+│   │   ├── diff_parser.py
+│   │   ├── finding_validator.py
+│   │   └── deduplication.py
+│   ├── agent/
+│   │   ├── investigator.py
+│   │   ├── tools.py
+│   │   ├── prompts.py
+│   │   └── schemas.py
+│   ├── publishing/
+│   ├── persistence/
+│   │   ├── models/
+│   │   └── repositories/
+│   └── workers/
+├── alembic/
+├── tests/
+├── fixtures/
+├── Dockerfile
+├── compose.yaml
+├── pyproject.toml
+├── .env.example
+├── .gitignore
+└── README.md
+```
+
+## 6. Engineering standards
+
+- Use type hints throughout.
+- Use async I/O where appropriate.
+- Follow clean separation of concerns without unnecessary abstraction.
+- Keep functions small and testable.
+- Use dependency injection where it improves testability.
+- Centralize configuration.
+- Never hardcode API keys or credentials.
+- Do not log source code, secrets, or sensitive repository content unnecessarily.
+- Add meaningful error handling.
+- Use database migrations.
+- Pin dependency versions appropriately.
+- Write useful documentation.
+- Avoid unnecessary dependencies.
+
+## 7. Development workflow
+
+Work in small, verifiable steps.
+
+Before implementing:
+
+1. Inspect the local environment.
+2. Confirm Python and Docker availability.
+3. Create the project directory.
+4. Initialize the project structure.
+5. Explain the architecture briefly.
+
+Then implement Phase 1 in logical milestones.
+
+After each milestone:
+
+- Run relevant tests.
+- Fix failures before proceeding.
+- Explain what was implemented.
+- Identify any environment variables or credentials needed.
+
+Do not pretend that an integration works without testing it.
+
+Do not create fake successful GitLab API responses and describe them as a working integration.
+
+Use mocked tests where credentials are unavailable, and clearly distinguish mocked tests from real integration tests.
+
+## 8. Important boundaries
+
+Do not build a frontend dashboard in Phase 1.
+
+Do not implement automatic code fixes.
+
+Do not allow the AI agent to approve, merge, or modify repositories.
+
+Do not add a vector database.
+
+Do not create multiple agents.
+
+Do not introduce infrastructure merely because it might be useful at scale.
+
+Prioritize a reliable end-to-end review workflow over architectural sophistication.
+
+## 9. Definition of done
+
+Phase 1 is complete when:
+
+1. Sentinel starts locally using Docker Compose.
+2. PostgreSQL migrations run successfully.
+3. FastAPI health endpoint works.
+4. GitLab webhook events are received and validated.
+5. A GitLab change request creates a review job.
+6. Sentinel fetches the actual diff and repository context.
+7. The AI agent investigates using controlled read-only tools.
+8. Structured findings are validated and persisted.
+9. Inline comments are published where valid.
+10. An overall review summary is published.
+11. Duplicate events do not create duplicate reviews.
+12. New commits trigger a fresh review.
+13. Stale reviews are not published.
+14. Automated tests pass.
+
+**Start building Sentinel now. Focus on a working, testable Phase 1 implementation. Do not stop after generating a design document or a project scaffold.**
